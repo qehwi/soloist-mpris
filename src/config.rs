@@ -19,9 +19,10 @@ pub struct Config {
     #[arg(long, env = "SOLOIST_DEVICE_NAME")]
     pub device_name: String,
 
-    /// Spotify Connect key (passed to `soloist -k`).
+    /// Spotify Connect API key. Optional — it can instead be stored in
+    /// `soloist` via `soloist setup-api-key`, in which case this stays unset.
     #[arg(long, env = "SOLOIST_KEY", hide_env_values = true)]
-    pub key: String,
+    pub key: Option<String>,
 
     /// Path or name of the `soloist` binary.
     #[arg(long, env = "SOLOIST_BINARY", default_value = "soloist")]

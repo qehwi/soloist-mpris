@@ -27,17 +27,18 @@ use crate::{
 pub fn spawn(config: &Config) -> Result<Child, Error> {
     let ws_bind = format!("{}:{}", config.ws_addr, config.ws_port);
 
-    let child = Command::new(config.soloist_binary.as_str())
-        .args([
-            "-n",
-            config.device_name.as_str(),
-            "-k",
-            config.key.as_str(),
-            "-w",
-            ws_bind.as_str(),
-        ])
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let mut command = Command::new(config.soloist_binary.as_str());
+    command.args([
+        "--device-name",
+        config.device_name.as_str(),
+        "--ws",
+        ws_bind.as_str(),
+    ]);
+    if let Some(key) = &config.key {
+        command.arg("--api-key").arg(key.as_str());
+    }
+
+    let child = command.stdout(Stdio::piped()).spawn()?;
 
     info!("Soloist child spawned");
     Ok(child)

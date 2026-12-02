@@ -14,7 +14,9 @@ see and control playback.
 ## Prerequisites
 
 - `soloist` on `PATH`.
-- A Spotify Connect device name and key.
+- A Spotify Connect device name.
+- A Spotify key — either via `SOLOIST_KEY`, or stored in `soloist` itself with
+  `soloist setup-api-key` (recommended; the key then never passes through this wrapper).
 - A D-Bus session bus.
 
 ## Configuration
@@ -22,7 +24,8 @@ see and control playback.
 Configured via environment variables:
 
 - `SOLOIST_DEVICE_NAME` (required) — Spotify Connect device name.
-- `SOLOIST_KEY` (required) — Spotify Connect key.
+- `SOLOIST_KEY` (optional) — Spotify Connect API key. If unset, `soloist` must
+  have its key configured via `soloist setup-api-key`.
 - `SOLOIST_BINARY` (default `soloist`) — path to the `soloist` binary.
 - `SOLOIST_WS_ADDR` (default `127.0.0.1`) — address the control WebSocket binds to.
 - `SOLOIST_WS_PORT` (default `3123`) — port the control WebSocket binds to.
@@ -38,8 +41,9 @@ Every variable above also has a matching `--flag` (`--device-name`, `--key`, etc
 flags take precedence over the environment. Run `soloist-mpris --help` for the full
 list.
 
-Prefer `SOLOIST_KEY` (or a `0600` systemd `EnvironmentFile=`) over `--key` so the
-key doesn't end up in your shell history.
+Prefer `soloist setup-api-key` (or, if you must pass it here, `SOLOIST_KEY` in a
+`0600` systemd `EnvironmentFile=`) over `--key` so the key doesn't end up in your
+shell history.
 
 ## AI filter
 
@@ -51,8 +55,10 @@ playback when any of its artists meets the configured threshold.
 ## Usage
 
 ```console
+# One-time: store the Spotify key in soloist (then SOLOIST_KEY is not needed)
+soloist setup-api-key
+
 export SOLOIST_DEVICE_NAME="..."
-export SOLOIST_KEY="..."
 cargo run
 ```
 
