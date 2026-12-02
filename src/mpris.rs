@@ -1,7 +1,7 @@
 //! MPRIS server setup and control callbacks.
 
 use mpris_server::{
-    PlaybackStatus,
+    LoopStatus, PlaybackStatus,
     PlaybackStatus::{Paused, Playing, Stopped},
     Player,
 };
@@ -20,6 +20,16 @@ impl From<state::PlaybackStatus> for PlaybackStatus {
             state::PlaybackStatus::Playing => Self::Playing,
             state::PlaybackStatus::Paused => Self::Paused,
             state::PlaybackStatus::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<state::Repeat> for LoopStatus {
+    fn from(value: state::Repeat) -> Self {
+        match value {
+            state::Repeat::None => Self::None,
+            state::Repeat::Track => Self::Track,
+            state::Repeat::Playlist => Self::Playlist,
         }
     }
 }

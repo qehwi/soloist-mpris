@@ -114,12 +114,24 @@ async fn update_player_loop(player: &Player, mut rx: watch::Receiver<PlayerState
         let val = rx.borrow_and_update();
         debug!("applying new state to mpris player {val:#?}");
 
-        let _ = player.set_playback_status(val.status.into()).await;
-        let _ = player.set_metadata(Metadata::from(val.track.clone())).await;
+        if let Err(err) = player.set_playback_status(val.status.into()).await {
+            debug!("set_playback_status failed: {err}");
+        }
+        if let Err(err) = player.set_metadata(Metadata::from(val.track.clone())).await {
+            debug!("set_metadata failed: {err}");
+        }
         player.set_position(Time::from_millis(
             val.position.as_millis().try_into().unwrap_or(0),
         ));
-        let _ = player.set_shuffle(val.shuffle).await;
+        if let Err(err) = player.set_shuffle(val.shuffle).await {
+            debug!("set_shuffle failed: {err}");
+        }
+        if let Err(err) = player.set_volume(val.volume).await {
+            debug!("set_volume failed: {err}");
+        }
+        if let Err(err) = player.set_loop_status(val.repeat.into()).await {
+            debug!("set_loop_status failed: {err}");
+        }
 
         drop(val);
 
