@@ -24,6 +24,18 @@ pub enum WsMessage {
         position: PlaybackStatePosition,
     },
 
+    /// A control command was accepted.
+    CommandResult {
+        /// The accepted command name.
+        command: String,
+    },
+
+    /// The server rejected a message.
+    Error {
+        /// Human-readable error description.
+        message: String,
+    },
+
     /// Any message type not explicitly modeled above.
     #[serde(other)]
     Ignore,
@@ -42,6 +54,8 @@ pub enum PlaybackStateStatus {
     Paused,
     /// The client is buffering.
     Buffering,
+    /// No active playback.
+    Idle,
 }
 
 /// The item currently selected for playback.
@@ -177,6 +191,37 @@ mod tests {
                 .as_ref()
                 .map(|v| v.cover.len()),
             Some(4)
+        );
+    }
+
+    #[test]
+    fn deserializes_idle_status() {
+        let line = r#"{"type":"playback_state","status":"idle","item":{"uri":"","decorations":{"identity":{"name":""},"creators":[],"playback":{"duration_ms":0}}},"position":{"position_ms":0}}"#;
+
+        let msg: WsMessage = serde_json::from_str(line).unwrap();
+        let WsMessage::PlaybackState { status, .. } = msg else {
+            return;
+        };
+
+        assert!(matches!(status, PlaybackStateStatus::Idle));
+    }
+
+    #[test]
+    fn deserializes_command_result() {
+        let msg: WsMessage =
+            serde_json::from_str(r#"{"type":"command_result","command":"pause"}"#).unwrap();
+
+        assert!(matches!(msg, WsMessage::CommandResult { command } if command == "pause"));
+    }
+
+    #[test]
+    fn deserializes_error() {
+        let msg: WsMessage =
+            serde_json::from_str(r#"{"type":"error","message":"command requires authentication"}"#)
+                .unwrap();
+
+        assert!(
+            matches!(msg, WsMessage::Error { message } if message == "command requires authentication")
         );
     }
 }

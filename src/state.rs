@@ -1,5 +1,5 @@
 //! Shared playback state — the single source of truth between the WebSocket
-//! reader and the MPRIS layer.
+//! session and the MPRIS layer.
 
 use std::time::Duration;
 
@@ -102,6 +102,7 @@ impl PlayerState {
                     PlaybackStateStatus::Playing => PlaybackStatus::Playing,
                     PlaybackStateStatus::Paused => PlaybackStatus::Paused,
                     PlaybackStateStatus::Buffering => self.status,
+                    PlaybackStateStatus::Idle => PlaybackStatus::Stopped,
                 };
                 self.track = Track {
                     title: item.decorations.identity.name,
@@ -127,7 +128,7 @@ impl PlayerState {
                 };
                 self.position = millis(position.position_ms);
             }
-            WsMessage::Ignore => (),
+            WsMessage::Ignore | WsMessage::CommandResult { .. } | WsMessage::Error { .. } => (),
         }
     }
 }

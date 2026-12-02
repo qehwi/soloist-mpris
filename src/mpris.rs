@@ -7,7 +7,12 @@ use mpris_server::{
 };
 use tracing::debug;
 
-use crate::{config::Config, error::Error, soloist, state};
+use crate::{
+    config::Config,
+    error::Error,
+    state,
+    ws::command::{Command, CommandSender},
+};
 
 impl From<state::PlaybackStatus> for PlaybackStatus {
     fn from(value: state::PlaybackStatus) -> Self {
@@ -27,7 +32,7 @@ impl From<state::PlaybackStatus> for PlaybackStatus {
 //
 // NOTE: the returned future is `!Send` because [`Player`] is `Rc`-backed.
 #[allow(clippy::future_not_send)]
-pub async fn build(config: &Config) -> Result<Player, Error> {
+pub async fn build(config: &Config, commands: CommandSender) -> Result<Player, Error> {
     let player = Player::builder(config.bus_name.as_str())
         .can_play(true)
         .can_pause(true)
@@ -37,36 +42,34 @@ pub async fn build(config: &Config) -> Result<Player, Error> {
         .build()
         .await?;
 
-    register_controls(&player, config);
+    register_controls(&player, commands);
 
     Ok(player)
 }
 
-fn register_controls(player: &Player, config: &Config) {
-    let binary = config.soloist_binary.clone();
-
+fn register_controls(player: &Player, commands: CommandSender) {
     player.connect_play_pause({
-        let binary = binary.clone();
+        let commands = commands.clone();
         move |player| {
             debug!("Play/Pause called");
-            let cmd = match player.playback_status() {
-                Playing => "pause",
-                Stopped | Paused => "play",
+            let command = match player.playback_status() {
+                Playing => Command::Pause,
+                Stopped | Paused => Command::Play,
             };
-            soloist::spawn_ctl(&binary, cmd);
+            let _ = commands.send(command);
         }
     });
 
     player.connect_next({
-        let binary = binary.clone();
+        let commands = commands.clone();
         move |_player| {
             debug!("Next called");
-            soloist::spawn_ctl(&binary, "next");
+            let _ = commands.send(Command::SkipNext);
         }
     });
 
     player.connect_previous(move |_player| {
         debug!("Previous called");
-        soloist::spawn_ctl(&binary, "prev");
+        let _ = commands.send(Command::SkipPrev);
     });
 }

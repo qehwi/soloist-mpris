@@ -72,9 +72,9 @@ playerctl --player soloist-mpris play-pause
 
 ```text
 soloist (child process)
-  ├─ stdout -> tracing logs + readiness detection
+  ├─ stdout -> tracing logs
   ├─ WebSocket -> ws::parse -> PlayerState -> MPRIS Player -> D-Bus
-  └─ ctl commands <- MPRIS action callbacks + AI-filter skips
+  └─ WebSocket commands <- MPRIS action callbacks + AI-filter skips
 ```
 
 - `src/main.rs` — entry point: tracing setup, config loading, `LocalSet` driver.
@@ -85,7 +85,7 @@ soloist (child process)
 - `src/soloist.rs` — `soloist` child-process and WebSocket lifecycle.
 - `src/mpris.rs` — MPRIS server setup and control callbacks.
 - `src/app.rs` — wiring/entry orchestration.
-- `src/ws/` — WebSocket wire types and parsing.
+- `src/ws/` — WebSocket wire types, command encoding, and parsing.
 - `src/error.rs` — top-level error type.
 
 ## License

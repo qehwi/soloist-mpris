@@ -1,10 +1,10 @@
 //! Application wiring: ties configuration, the MPRIS server, and the soloist
 //! child process together.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use mpris_server::{Metadata, Player, Time};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
     error::Error,
     mpris, soloist,
     state::PlayerState,
+    ws::command::Command,
 };
 
 /// Run the daemon until it is shut down.
@@ -26,18 +27,16 @@ use crate::{
 #[allow(clippy::future_not_send)]
 pub async fn run(config: Config) -> Result<(), Error> {
     let (watch_tx, watch_rx) = watch::channel(PlayerState::default());
-
-    let soloist_rdy = Arc::new(tokio::sync::Notify::new());
-    let soloist_rdy_clone = soloist_rdy.clone();
+    let (command_tx, command_rx) = mpsc::unbounded_channel::<Command>();
 
     let mut child = soloist::spawn(&config)?;
     let stdout = child.stdout.take().ok_or(Error::StdoutUnavailable)?;
-    soloist::spawn_stdout_logger(stdout, soloist_rdy);
+    soloist::spawn_stdout_logger(stdout);
 
     let ai_filter = build_ai_filter(&config).await;
-    soloist::spawn_ws_reader(&config, soloist_rdy_clone, watch_tx, ai_filter);
+    soloist::spawn_ws_session(&config, watch_tx, ai_filter, command_rx);
 
-    let player = mpris::build(&config).await?;
+    let player = mpris::build(&config, command_tx).await?;
     info!("MPRIS server initialized");
 
     tokio::task::spawn_local(async move {
@@ -83,7 +82,7 @@ async fn wait_for_shutdown() {
 /// Load the AI filter unless it is disabled (`ai_filter == 0`).
 ///
 /// Disabled (or failed) loading yields `None`, so the dataset is never held
-/// in memory and the WebSocket reader simply skips the filter step.
+/// in memory and the WebSocket session simply skips the filter step.
 async fn build_ai_filter(config: &Config) -> Option<AiFilter> {
     if config.ai_filter == 0 {
         return None;

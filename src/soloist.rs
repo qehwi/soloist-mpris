@@ -1,22 +1,23 @@
 //! Management of the `soloist` child process and its WebSocket stream.
 
-use std::{process::Stdio, sync::Arc};
+use std::process::Stdio;
 
-use futures_util::StreamExt;
+use futures_util::{Sink, SinkExt, StreamExt};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
-    sync::{Notify, watch},
+    sync::{mpsc::UnboundedReceiver, watch},
+    time::{Duration, Instant},
 };
 use tokio_tungstenite::{connect_async, tungstenite};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::{
     aifilter::{AiFilter, Verdict},
     config::Config,
     error::Error,
     state::PlayerState,
-    ws::parse::parse_ws_line,
+    ws::{command::Command as WsCommand, message::WsMessage, parse::parse_ws_line},
 };
 
 /// Spawn the `soloist` child process and expose its control WebSocket.
@@ -45,95 +46,126 @@ pub fn spawn(config: &Config) -> Result<Child, Error> {
 }
 
 /// Forward the child's stdout to the tracing log.
-///
-pub fn spawn_stdout_logger(stdout: ChildStdout, soloist_rdy: Arc<Notify>) {
+pub fn spawn_stdout_logger(stdout: ChildStdout) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             info!("Soloist: {line}");
-            if line.contains("running") {
-                soloist_rdy.notify_one();
-            }
         }
     });
 }
 
-/// Connect to the child's WebSocket, apply messages to [`PlayerState`], and
-/// ask the AI filter to skip flagged tracks.
-///
-pub fn spawn_ws_reader(
+/// Maintain a WebSocket session with the child: apply inbound messages to
+/// [`PlayerState`], forward control commands, and run AI-filter skips.
+pub fn spawn_ws_session(
     config: &Config,
-    soloist_rdy: Arc<Notify>,
     mpris_watcher: watch::Sender<PlayerState>,
     ai_filter: Option<AiFilter>,
+    mut command_rx: UnboundedReceiver<WsCommand>,
 ) {
     let ws_url = format!("ws://{}:{}", config.ws_addr, config.ws_port);
-    let binary = config.soloist_binary.clone();
 
     tokio::spawn(async move {
-        soloist_rdy.notified().await;
-
-        let Ok((mut ws, _)) = connect_async(&ws_url).await else {
-            error!("Failed to establish ws connection");
+        let Some(deadline) = Instant::now().checked_add(Duration::from_secs(30)) else {
+            error!("failed to compute WebSocket retry deadline");
             return;
         };
+        let (ws, _) = loop {
+            match connect_async(&ws_url).await {
+                Ok(ws) => break ws,
+                Err(err) => {
+                    if Instant::now() >= deadline {
+                        error!("failed to connect to soloist WebSocket within 30s: {err}");
+                        return;
+                    }
+                    debug!("WebSocket connect failed ({err}), retrying in 1s");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        };
 
+        let (mut sink, mut stream) = ws.split();
         let mut state = PlayerState::default();
         let mut ai_filter = ai_filter;
         let mut current_track = String::new();
 
-        while let Some(input) = ws.next().await {
-            match input {
-                Ok(msg) => {
-                    if let tungstenite::Message::Text(t) = msg {
-                        match parse_ws_line(t.as_str()) {
-                            Ok(ws_msg) => {
-                                debug!("Parse success {ws_msg:#?}");
-                                state.apply(ws_msg);
-                                maybe_skip(&mut ai_filter, &mut current_track, &state, &binary);
-                                mpris_watcher.send_replace(state.clone());
+        loop {
+            tokio::select! {
+                incoming = stream.next() => {
+                    let Some(incoming) = incoming else {
+                        debug!("soloist WebSocket closed");
+                        break;
+                    };
+
+                    match incoming {
+                        Ok(tungstenite::Message::Text(text)) => {
+                            match parse_ws_line(text.as_str()) {
+                                Ok(WsMessage::CommandResult { command }) => {
+                                    debug!("soloist accepted command: {command}");
+                                }
+                                Ok(WsMessage::Error { message }) => {
+                                    warn!("soloist error: {message}");
+                                }
+                                Ok(ws_msg) => {
+                                    state.apply(ws_msg);
+                                    if let Some(command) =
+                                        maybe_skip(&mut ai_filter, &mut current_track, &state)
+                                    {
+                                        send_command(&mut sink, &command).await;
+                                    }
+                                    mpris_watcher.send_replace(state.clone());
+                                }
+                                Err(e) => error!("parse error {e}"),
                             }
-                            Err(e) => error!("parse error {e}"),
                         }
+                        Ok(_) => {}
+                        Err(e) => error!("{e}"),
                     }
                 }
-                Err(e) => error!("{e}"),
+                command = command_rx.recv() => {
+                    let Some(command) = command else {
+                        break;
+                    };
+                    send_command(&mut sink, &command).await;
+                }
             }
         }
     });
 }
 
 /// Evaluate the current track against the AI filter (once per track id) and
-/// issue a `next` when it is flagged.
+/// return the skip command when it is flagged.
 fn maybe_skip(
     ai_filter: &mut Option<AiFilter>,
     current_track: &mut String,
     state: &PlayerState,
-    binary: &str,
-) {
-    let Some(filter) = ai_filter.as_mut() else {
-        return;
-    };
+) -> Option<WsCommand> {
+    let filter = ai_filter.as_mut()?;
 
     if *current_track == state.track.uri {
-        return;
+        return None;
     }
     current_track.clone_from(&state.track.uri);
 
     if filter.evaluate(&state.track.uri, &state.track.artists) == Verdict::Skip {
         debug!("AI filter skipping {}", state.track.uri);
-        spawn_ctl(binary, "next");
+        Some(WsCommand::SkipNext)
+    } else {
+        None
     }
 }
 
-/// Run a `soloist ctl <cmd>` command in a detached task.
-pub fn spawn_ctl(binary: &str, cmd: &str) {
-    let binary = binary.to_owned();
-    let cmd = cmd.to_owned();
-    tokio::spawn(async move {
-        let _ = tokio::process::Command::new(binary)
-            .args(["ctl", &cmd])
-            .status()
-            .await;
-    });
+/// Serialize a command and send it over the WebSocket sink.
+async fn send_command<S>(sink: &mut S, command: &WsCommand)
+where
+    S: Sink<tungstenite::Message, Error = tungstenite::Error> + Unpin,
+{
+    match command.to_json() {
+        Ok(json) => {
+            if let Err(e) = sink.send(tungstenite::Message::Text(json.into())).await {
+                error!("failed to send command: {e}");
+            }
+        }
+        Err(e) => error!("failed to serialize command: {e}"),
+    }
 }
