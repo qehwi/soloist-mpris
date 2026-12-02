@@ -15,6 +15,31 @@ pub enum Command {
     SkipNext,
     /// Skip to the previous track.
     SkipPrev,
+    /// Seek to an absolute position.
+    Seek {
+        /// Position in milliseconds.
+        position_ms: u64,
+    },
+    /// Set the volume.
+    SetVolume {
+        /// Volume percentage (0–100).
+        volume: u8,
+    },
+    /// Enable or disable shuffle.
+    SetShuffle {
+        /// Whether shuffle is enabled.
+        enabled: bool,
+    },
+    /// Enable or disable context/playlist repeat.
+    SetRepeatContext {
+        /// Whether context repeat is enabled.
+        enabled: bool,
+    },
+    /// Enable or disable track repeat.
+    SetRepeatTrack {
+        /// Whether track repeat is enabled.
+        enabled: bool,
+    },
 }
 
 /// Message envelope for the WebSocket command protocol.
@@ -65,6 +90,32 @@ mod tests {
         assert_eq!(
             Command::SkipPrev.to_json().unwrap(),
             r#"{"type":"command","command":"skip_prev"}"#
+        );
+    }
+
+    #[test]
+    fn serializes_field_commands() {
+        assert_eq!(
+            Command::Seek { position_ms: 30000 }.to_json().unwrap(),
+            r#"{"type":"command","command":"seek","position_ms":30000}"#
+        );
+        assert_eq!(
+            Command::SetVolume { volume: 50 }.to_json().unwrap(),
+            r#"{"type":"command","command":"set_volume","volume":50}"#
+        );
+        assert_eq!(
+            Command::SetShuffle { enabled: true }.to_json().unwrap(),
+            r#"{"type":"command","command":"set_shuffle","enabled":true}"#
+        );
+        assert_eq!(
+            Command::SetRepeatContext { enabled: true }
+                .to_json()
+                .unwrap(),
+            r#"{"type":"command","command":"set_repeat_context","enabled":true}"#
+        );
+        assert_eq!(
+            Command::SetRepeatTrack { enabled: true }.to_json().unwrap(),
+            r#"{"type":"command","command":"set_repeat_track","enabled":true}"#
         );
     }
 }

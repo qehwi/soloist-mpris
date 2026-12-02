@@ -48,6 +48,7 @@ pub async fn build(config: &Config, commands: CommandSender) -> Result<Player, E
         .can_pause(true)
         .can_go_next(true)
         .can_go_previous(true)
+        .can_seek(true)
         .identity("Soloist")
         .build()
         .await?;
@@ -78,8 +79,66 @@ fn register_controls(player: &Player, commands: CommandSender) {
         }
     });
 
-    player.connect_previous(move |_player| {
-        debug!("Previous called");
-        let _ = commands.send(Command::SkipPrev);
+    player.connect_previous({
+        let commands = commands.clone();
+        move |_player| {
+            debug!("Previous called");
+            let _ = commands.send(Command::SkipPrev);
+        }
     });
+
+    player.connect_seek({
+        let commands = commands.clone();
+        move |_player, position| {
+            debug!("Seek called: {}ms", position.as_millis());
+            let position_ms = u64::try_from(position.as_millis()).unwrap_or(0);
+            let _ = commands.send(Command::Seek { position_ms });
+        }
+    });
+
+    player.connect_set_volume({
+        let commands = commands.clone();
+        move |_player, volume| {
+            debug!("Set volume called: {volume}");
+            let _ = commands.send(Command::SetVolume {
+                volume: volume_percent(volume),
+            });
+        }
+    });
+
+    player.connect_set_shuffle({
+        let commands = commands.clone();
+        move |_player, enabled| {
+            debug!("Set shuffle called: {enabled}");
+            let _ = commands.send(Command::SetShuffle { enabled });
+        }
+    });
+
+    player.connect_set_loop_status(move |_player, status| {
+        debug!("Set loop status called: {status}");
+        match status {
+            LoopStatus::None => {
+                let _ = commands.send(Command::SetRepeatTrack { enabled: false });
+                let _ = commands.send(Command::SetRepeatContext { enabled: false });
+            }
+            LoopStatus::Playlist => {
+                let _ = commands.send(Command::SetRepeatTrack { enabled: false });
+                let _ = commands.send(Command::SetRepeatContext { enabled: true });
+            }
+            LoopStatus::Track => {
+                let _ = commands.send(Command::SetRepeatContext { enabled: false });
+                let _ = commands.send(Command::SetRepeatTrack { enabled: true });
+            }
+        }
+    });
+}
+
+/// Convert an MPRIS volume (`0.0..=1.0`) to a soloist percentage (`0..=100`).
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn volume_percent(volume: f64) -> u8 {
+    (volume * 100.0).round().clamp(0.0, 100.0) as u8
 }
