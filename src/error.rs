@@ -3,15 +3,9 @@
 use mpris_server::zbus;
 use thiserror::Error;
 
-use crate::config::ConfigError;
-
 /// Errors that can occur while running the daemon.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Configuration could not be loaded.
-    #[error("configuration error: {0}")]
-    Config(#[from] ConfigError),
-
     /// The soloist child's stdout pipe was unavailable (internal error).
     #[error("soloist child stdout pipe is unavailable")]
     StdoutUnavailable,

@@ -34,6 +34,13 @@ Configured via environment variables:
 - `SOLOIST_AI_FILTER_URL` (default `https://zoundhub.com/data/artists-all.json`) —
   dataset endpoint, cached to `$XDG_CACHE_HOME/soloist-mpris/artists-all.json` for a day.
 
+Every variable above also has a matching `--flag` (`--device-name`, `--key`, etc.);
+flags take precedence over the environment. Run `soloist-mpris --help` for the full
+list.
+
+Prefer `SOLOIST_KEY` (or a `0600` systemd `EnvironmentFile=`) over `--key` so the
+key doesn't end up in your shell history.
+
 ## AI filter
 
 `soloist-mpris` can skip tracks by AI-generated artists using [Zoundhub]'s public

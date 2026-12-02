@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+use clap::Parser;
 use soloist_mpris::{app, config};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -9,13 +10,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 async fn main() -> ExitCode {
     init_tracing();
 
-    let config = match config::Config::from_env() {
-        Ok(config) => config,
-        Err(err) => {
-            tracing::error!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let config = config::Config::parse();
 
     let local = tokio::task::LocalSet::new();
     if let Err(err) = local.run_until(app::run(config)).await {
