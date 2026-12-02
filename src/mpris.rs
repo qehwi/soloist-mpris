@@ -7,14 +7,14 @@ use mpris_server::{
 };
 use tracing::debug;
 
-use crate::{config::Config, error::Error, state};
+use crate::{config::Config, error::Error, soloist, state};
 
 impl From<state::PlaybackStatus> for PlaybackStatus {
     fn from(value: state::PlaybackStatus) -> Self {
         match value {
-            state::PlaybackStatus::Playing => PlaybackStatus::Playing,
-            state::PlaybackStatus::Paused => PlaybackStatus::Paused,
-            state::PlaybackStatus::Stopped => PlaybackStatus::Stopped,
+            state::PlaybackStatus::Playing => Self::Playing,
+            state::PlaybackStatus::Paused => Self::Paused,
+            state::PlaybackStatus::Stopped => Self::Stopped,
         }
     }
 }
@@ -53,13 +53,7 @@ fn register_controls(player: &Player, config: &Config) {
                 Playing => "pause",
                 Stopped | Paused => "play",
             };
-            let binary = binary.clone();
-            tokio::spawn(async move {
-                let _ = tokio::process::Command::new(&binary)
-                    .args(["ctl", cmd])
-                    .status()
-                    .await;
-            });
+            soloist::spawn_ctl(&binary, cmd);
         }
     });
 
@@ -67,24 +61,12 @@ fn register_controls(player: &Player, config: &Config) {
         let binary = binary.clone();
         move |_player| {
             debug!("Next called");
-            let binary = binary.clone();
-            tokio::spawn(async move {
-                let _ = tokio::process::Command::new(&binary)
-                    .args(["ctl", "next"])
-                    .status()
-                    .await;
-            });
+            soloist::spawn_ctl(&binary, "next");
         }
     });
 
     player.connect_previous(move |_player| {
         debug!("Previous called");
-        let binary = binary.clone();
-        tokio::spawn(async move {
-            let _ = tokio::process::Command::new(&binary)
-                .args(["ctl", "prev"])
-                .status()
-                .await;
-        });
+        soloist::spawn_ctl(&binary, "prev");
     });
 }

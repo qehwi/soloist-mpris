@@ -1,3 +1,5 @@
+//! Entry point for the `soloist-mpris` daemon.
+
 use std::process::ExitCode;
 
 use soloist_mpris::{app, config};

@@ -11,7 +11,13 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite};
 use tracing::{debug, error, info};
 
-use crate::{config::Config, error::Error, state::PlayerState, ws::parse::parse_ws_line};
+use crate::{
+    aifilter::{AiFilter, Verdict},
+    config::Config,
+    error::Error,
+    state::PlayerState,
+    ws::parse::parse_ws_line,
+};
 
 /// Spawn the `soloist` child process and expose its control WebSocket.
 ///
@@ -51,14 +57,17 @@ pub fn spawn_stdout_logger(stdout: ChildStdout, soloist_rdy: Arc<Notify>) {
     });
 }
 
-/// Connect to the child's WebSocket and log incoming events.
+/// Connect to the child's WebSocket, apply messages to [`PlayerState`], and
+/// ask the AI filter to skip flagged tracks.
 ///
 pub fn spawn_ws_reader(
     config: &Config,
     soloist_rdy: Arc<Notify>,
     mpris_watcher: watch::Sender<PlayerState>,
+    ai_filter: Option<AiFilter>,
 ) {
     let ws_url = format!("ws://{}:{}", config.ws_addr, config.ws_port);
+    let binary = config.soloist_binary.clone();
 
     tokio::spawn(async move {
         soloist_rdy.notified().await;
@@ -68,9 +77,10 @@ pub fn spawn_ws_reader(
             return;
         };
 
-        let mut state = PlayerState {
-            ..Default::default()
-        };
+        let mut state = PlayerState::default();
+        let mut ai_filter = ai_filter;
+        let mut current_track = String::new();
+
         while let Some(input) = ws.next().await {
             match input {
                 Ok(msg) => {
@@ -79,6 +89,7 @@ pub fn spawn_ws_reader(
                             Ok(ws_msg) => {
                                 debug!("Parse success {ws_msg:#?}");
                                 state.apply(ws_msg);
+                                maybe_skip(&mut ai_filter, &mut current_track, &state, &binary);
                                 mpris_watcher.send_replace(state.clone());
                             }
                             Err(e) => error!("parse error {e}"),
@@ -88,5 +99,40 @@ pub fn spawn_ws_reader(
                 Err(e) => error!("{e}"),
             }
         }
+    });
+}
+
+/// Evaluate the current track against the AI filter (once per track id) and
+/// issue a `next` when it is flagged.
+fn maybe_skip(
+    ai_filter: &mut Option<AiFilter>,
+    current_track: &mut String,
+    state: &PlayerState,
+    binary: &str,
+) {
+    let Some(filter) = ai_filter.as_mut() else {
+        return;
+    };
+
+    if *current_track == state.track.uri {
+        return;
+    }
+    current_track.clone_from(&state.track.uri);
+
+    if filter.evaluate(&state.track.uri, &state.track.artists) == Verdict::Skip {
+        debug!("AI filter skipping {}", state.track.uri);
+        spawn_ctl(binary, "next");
+    }
+}
+
+/// Run a `soloist ctl <cmd>` command in a detached task.
+pub fn spawn_ctl(binary: &str, cmd: &str) {
+    let binary = binary.to_owned();
+    let cmd = cmd.to_owned();
+    tokio::spawn(async move {
+        let _ = tokio::process::Command::new(binary)
+            .args(["ctl", &cmd])
+            .status()
+            .await;
     });
 }

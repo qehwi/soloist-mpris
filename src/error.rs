@@ -6,8 +6,6 @@ use thiserror::Error;
 use crate::config::ConfigError;
 
 /// Errors that can occur while running the daemon.
-///
-/// TODO:
 #[derive(Debug, Error)]
 pub enum Error {
     /// Configuration could not be loaded.
@@ -25,6 +23,10 @@ pub enum Error {
     /// The D-Bus / MPRIS layer reported an error.
     #[error("dbus error: {0}")]
     Dbus(#[from] zbus::Error),
+
+    /// An HTTP request failed.
+    #[error("http error: {0}")]
+    Http(#[from] reqwest::Error),
 
     /// A WebSocket message could not be parsed.
     #[error("websocket parse error: {0}")]

@@ -3,13 +3,16 @@
 
 use std::time::Duration;
 
-use crate::ws::message::WsMessage;
+use crate::ws::message::{CoverImage, PlaybackStateStatus, WsMessage};
 
 /// Playback status, mirroring MPRIS `PlaybackStatus`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlaybackStatus {
+    /// Playback is active.
     Playing,
+    /// Playback is paused.
     Paused,
+    /// Nothing is currently selected for playback.
     #[default]
     Stopped,
 }
@@ -17,9 +20,12 @@ pub enum PlaybackStatus {
 /// Repeat mode, mirroring MPRIS `LoopStatus`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Repeat {
+    /// Repeat is off.
     #[default]
     None,
+    /// Repeat the current track.
     Track,
+    /// Repeat the current context/playlist.
     Playlist,
 }
 
@@ -46,32 +52,45 @@ impl From<Track> for mpris_server::Metadata {
             title,
             artists,
             album,
+            art_url,
+            duration,
             ..
         } = value;
-        mpris_server::Metadata::builder()
-            .title(title)
-            .artist(artists)
-            .album(album)
-            //TODO:
-            //.art_url(art_url)
-            //.length(duration.and_then(|dur| Some(Time::from_millis(dur.as_millis()))))
-            .build()
+
+        let mut builder = Self::builder().title(title).artist(artists).album(album);
+
+        if let Some(art_url) = art_url {
+            builder = builder.art_url(art_url);
+        }
+        if let Some(duration) = duration {
+            builder = builder.length(mpris_server::Time::from_millis(
+                duration.as_millis().try_into().unwrap_or(0),
+            ));
+        }
+
+        builder.build()
     }
 }
 
 /// The full, mutable player state.
-///
 #[derive(Debug, Clone, Default)]
 pub struct PlayerState {
+    /// Playback status.
     pub status: PlaybackStatus,
+    /// Currently selected track.
     pub track: Track,
+    /// Playback position.
     pub position: Duration,
+    /// Playback volume in the range `0.0..=1.0`.
     pub volume: f64,
+    /// Whether shuffle is enabled.
     pub shuffle: bool,
+    /// Repeat mode.
     pub repeat: Repeat,
 }
 
 impl PlayerState {
+    /// Apply a parsed WebSocket message to this state.
     pub fn apply(&mut self, ws_message: WsMessage) {
         match ws_message {
             WsMessage::PlaybackState {
@@ -80,9 +99,9 @@ impl PlayerState {
                 position,
             } => {
                 self.status = match status {
-                    crate::ws::message::PlaybackStateStatus::Playing => PlaybackStatus::Playing,
-                    crate::ws::message::PlaybackStateStatus::Paused => PlaybackStatus::Paused,
-                    crate::ws::message::PlaybackStateStatus::Buffering => self.status,
+                    PlaybackStateStatus::Playing => PlaybackStatus::Playing,
+                    PlaybackStateStatus::Paused => PlaybackStatus::Paused,
+                    PlaybackStateStatus::Buffering => self.status,
                 };
                 self.track = Track {
                     title: item.decorations.identity.name,
@@ -92,17 +111,88 @@ impl PlayerState {
                         .iter()
                         .map(|c| c.entity.decorations.identity.name.clone())
                         .collect(),
-                    //TODO:depends on full ws message impl
-                    album: self.track.album.clone(),
-                    art_url: self.track.art_url.clone(),
-                    uri: self.track.uri.clone(),
-                    duration: Some(Duration::from_millis(
-                        item.decorations.playback.duration_ms.cast_unsigned(),
-                    )),
+                    album: item
+                        .decorations
+                        .parent
+                        .as_ref()
+                        .map(|parent| parent.entity.decorations.identity.name.clone())
+                        .unwrap_or_default(),
+                    art_url: item
+                        .decorations
+                        .visual_identity
+                        .as_ref()
+                        .and_then(|visual| best_art_url(&visual.cover)),
+                    uri: item.uri,
+                    duration: Some(millis(item.decorations.playback.duration_ms)),
                 };
-                self.position = Duration::from_millis(position.position_ms.cast_unsigned());
+                self.position = millis(position.position_ms);
             }
             WsMessage::Ignore => (),
         }
+    }
+}
+
+/// Convert a signed millisecond count into a [`Duration`], clamping negative
+/// values to zero.
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Pick the URL of the largest available cover image.
+fn best_art_url(cover: &[CoverImage]) -> Option<String> {
+    const SIZE_RANK: [&str; 4] = ["xlarge", "large", "default", "small"];
+
+    SIZE_RANK
+        .iter()
+        .copied()
+        .find_map(|size| {
+            cover
+                .iter()
+                .find(|image| image.size.as_deref() == Some(size))
+        })
+        .or_else(|| cover.last())
+        .map(|image| image.url.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cover(size: &str) -> CoverImage {
+        CoverImage {
+            url: format!("https://example.com/{size}.jpg"),
+            size: Some(size.to_owned()),
+        }
+    }
+
+    #[test]
+    fn millis_clamps_negative_values() {
+        assert_eq!(millis(-1), Duration::ZERO);
+        assert_eq!(millis(1500), Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn best_art_url_prefers_largest() {
+        let covers = vec![
+            cover("small"),
+            cover("default"),
+            cover("large"),
+            cover("xlarge"),
+        ];
+
+        assert_eq!(
+            best_art_url(&covers).as_deref(),
+            Some("https://example.com/xlarge.jpg")
+        );
+    }
+
+    #[test]
+    fn best_art_url_falls_back_to_last() {
+        let covers = vec![cover("tiny"), cover("medium")];
+
+        assert_eq!(
+            best_art_url(&covers).as_deref(),
+            Some("https://example.com/medium.jpg")
+        );
     }
 }

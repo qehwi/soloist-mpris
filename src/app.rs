@@ -1,13 +1,19 @@
 //! Application wiring: ties configuration, the MPRIS server, and the soloist
 //! child process together.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use mpris_server::{Metadata, Player, Time};
 use tokio::sync::watch;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
-use crate::{config::Config, error::Error, mpris, soloist, state::PlayerState};
+use crate::{
+    aifilter::{self, AiFilter},
+    config::Config,
+    error::Error,
+    mpris, soloist,
+    state::PlayerState,
+};
 
 /// Run the daemon until it is shut down.
 ///
@@ -27,7 +33,9 @@ pub async fn run(config: Config) -> Result<(), Error> {
     let mut child = soloist::spawn(&config)?;
     let stdout = child.stdout.take().ok_or(Error::StdoutUnavailable)?;
     soloist::spawn_stdout_logger(stdout, soloist_rdy);
-    soloist::spawn_ws_reader(&config, soloist_rdy_clone, watch_tx);
+
+    let ai_filter = build_ai_filter(&config).await;
+    soloist::spawn_ws_reader(&config, soloist_rdy_clone, watch_tx, ai_filter);
 
     let player = mpris::build(&config).await?;
     info!("MPRIS server initialized");
@@ -43,11 +51,61 @@ pub async fn run(config: Config) -> Result<(), Error> {
         }
     });
 
-    // TODO: implement graceful shutdown (SIGINT/SIGTERM): stop the `soloist`
-    // child (`child` above) and exit instead of pending forever.
-    std::future::pending::<()>().await;
+    wait_for_shutdown().await;
+
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    info!("soloist child stopped");
 
     Ok(())
+}
+
+/// Wait for Ctrl-C (SIGINT) or SIGTERM.
+async fn wait_for_shutdown() {
+    let ctrl_c = tokio::signal::ctrl_c();
+
+    #[cfg(unix)]
+    {
+        if let Ok(mut terminate) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            tokio::select! {
+                _ = ctrl_c => {},
+                _ = terminate.recv() => {},
+            }
+            return;
+        }
+    }
+
+    let _ = ctrl_c.await;
+}
+
+/// Load the AI filter unless it is disabled (`ai_filter == 0`).
+///
+/// Disabled (or failed) loading yields `None`, so the dataset is never held
+/// in memory and the WebSocket reader simply skips the filter step.
+async fn build_ai_filter(config: &Config) -> Option<AiFilter> {
+    if config.ai_filter == 0 {
+        return None;
+    }
+
+    let cache_path = config.ai_filter_cache_path();
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        aifilter::load(&config.ai_filter_url, &cache_path),
+    )
+    .await
+    {
+        Ok(Ok(artists)) => Some(AiFilter::new(artists, config.ai_filter, config.ai_deezer)),
+        Ok(Err(err)) => {
+            warn!("AI filter unavailable, continuing without it: {err}");
+            None
+        }
+        Err(_) => {
+            warn!("AI filter dataset load timed out, continuing without it");
+            None
+        }
+    }
 }
 
 /// Apply `watch`-channel updates to the MPRIS player.
