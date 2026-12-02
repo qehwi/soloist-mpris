@@ -6,7 +6,7 @@ use futures_util::{Sink, SinkExt, StreamExt};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
-    sync::{mpsc::UnboundedReceiver, watch},
+    sync::{mpsc::Receiver, watch},
     time::{Duration, Instant},
 };
 use tokio_tungstenite::{connect_async, tungstenite};
@@ -61,7 +61,7 @@ pub fn spawn_ws_session(
     config: &Config,
     mpris_watcher: watch::Sender<PlayerState>,
     ai_filter: Option<AiFilter>,
-    mut command_rx: UnboundedReceiver<WsCommand>,
+    mut command_rx: Receiver<WsCommand>,
 ) {
     let ws_url = format!("ws://{}:{}", config.ws_addr, config.ws_port);
 

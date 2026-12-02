@@ -1,6 +1,6 @@
 //! Runtime configuration, parsed from CLI flags and environment variables.
 
-use std::{env, path::PathBuf};
+use std::{env, fmt, path::PathBuf};
 
 use clap::Parser;
 
@@ -8,7 +8,7 @@ use clap::Parser;
 ///
 /// Each field can be set via a `--flag` or its corresponding `SOLOIST_*`
 /// environment variable; the flag takes precedence.
-#[derive(Debug, Clone, Parser)]
+#[derive(Clone, Parser)]
 #[command(
     name = "soloist-mpris",
     version,
@@ -66,6 +66,34 @@ pub struct Config {
         default_value = "https://zoundhub.com/data/artists-all.json"
     )]
     pub ai_filter_url: String,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("device_name", &self.device_name)
+            .field("key", &Redacted(self.key.as_deref()))
+            .field("soloist_binary", &self.soloist_binary)
+            .field("ws_addr", &self.ws_addr)
+            .field("ws_port", &self.ws_port)
+            .field("bus_name", &self.bus_name)
+            .field("ai_filter", &self.ai_filter)
+            .field("ai_deezer", &self.ai_deezer)
+            .field("ai_filter_url", &self.ai_filter_url)
+            .finish()
+    }
+}
+
+/// Redacts the wrapped value in `Debug` output.
+struct Redacted<'a>(Option<&'a str>);
+
+impl fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("Some(\"<redacted>\")"),
+            None => f.write_str("None"),
+        }
+    }
 }
 
 impl Config {

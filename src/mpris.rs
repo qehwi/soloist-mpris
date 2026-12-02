@@ -5,7 +5,7 @@ use mpris_server::{
     PlaybackStatus::{Paused, Playing, Stopped},
     Player,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::{
     config::Config,
@@ -67,7 +67,7 @@ fn register_controls(player: &Player, commands: CommandSender) {
                 Playing => Command::Pause,
                 Stopped | Paused => Command::Play,
             };
-            let _ = commands.send(command);
+            send_command(&commands, command);
         }
     });
 
@@ -75,7 +75,7 @@ fn register_controls(player: &Player, commands: CommandSender) {
         let commands = commands.clone();
         move |_player| {
             debug!("Next called");
-            let _ = commands.send(Command::SkipNext);
+            send_command(&commands, Command::SkipNext);
         }
     });
 
@@ -83,7 +83,7 @@ fn register_controls(player: &Player, commands: CommandSender) {
         let commands = commands.clone();
         move |_player| {
             debug!("Previous called");
-            let _ = commands.send(Command::SkipPrev);
+            send_command(&commands, Command::SkipPrev);
         }
     });
 
@@ -92,7 +92,7 @@ fn register_controls(player: &Player, commands: CommandSender) {
         move |_player, position| {
             debug!("Seek called: {}ms", position.as_millis());
             let position_ms = u64::try_from(position.as_millis()).unwrap_or(0);
-            let _ = commands.send(Command::Seek { position_ms });
+            send_command(&commands, Command::Seek { position_ms });
         }
     });
 
@@ -100,9 +100,12 @@ fn register_controls(player: &Player, commands: CommandSender) {
         let commands = commands.clone();
         move |_player, volume| {
             debug!("Set volume called: {volume}");
-            let _ = commands.send(Command::SetVolume {
-                volume: volume_percent(volume),
-            });
+            send_command(
+                &commands,
+                Command::SetVolume {
+                    volume: volume_percent(volume),
+                },
+            );
         }
     });
 
@@ -110,7 +113,7 @@ fn register_controls(player: &Player, commands: CommandSender) {
         let commands = commands.clone();
         move |_player, enabled| {
             debug!("Set shuffle called: {enabled}");
-            let _ = commands.send(Command::SetShuffle { enabled });
+            send_command(&commands, Command::SetShuffle { enabled });
         }
     });
 
@@ -118,19 +121,26 @@ fn register_controls(player: &Player, commands: CommandSender) {
         debug!("Set loop status called: {status}");
         match status {
             LoopStatus::None => {
-                let _ = commands.send(Command::SetRepeatTrack { enabled: false });
-                let _ = commands.send(Command::SetRepeatContext { enabled: false });
+                send_command(&commands, Command::SetRepeatTrack { enabled: false });
+                send_command(&commands, Command::SetRepeatContext { enabled: false });
             }
             LoopStatus::Playlist => {
-                let _ = commands.send(Command::SetRepeatTrack { enabled: false });
-                let _ = commands.send(Command::SetRepeatContext { enabled: true });
+                send_command(&commands, Command::SetRepeatTrack { enabled: false });
+                send_command(&commands, Command::SetRepeatContext { enabled: true });
             }
             LoopStatus::Track => {
-                let _ = commands.send(Command::SetRepeatContext { enabled: false });
-                let _ = commands.send(Command::SetRepeatTrack { enabled: true });
+                send_command(&commands, Command::SetRepeatContext { enabled: false });
+                send_command(&commands, Command::SetRepeatTrack { enabled: true });
             }
         }
     });
+}
+
+/// Send a command, dropping it (with a warning) if the channel is full.
+fn send_command(commands: &CommandSender, command: Command) {
+    if let Err(err) = commands.try_send(command) {
+        warn!("command channel full, dropping command: {err:?}");
+    }
 }
 
 /// Convert an MPRIS volume (`0.0..=1.0`) to a soloist percentage (`0..=100`).

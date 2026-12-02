@@ -27,7 +27,7 @@ use crate::{
 #[allow(clippy::future_not_send)]
 pub async fn run(config: Config) -> Result<(), Error> {
     let (watch_tx, watch_rx) = watch::channel(PlayerState::default());
-    let (command_tx, command_rx) = mpsc::unbounded_channel::<Command>();
+    let (command_tx, command_rx) = mpsc::channel::<Command>(16);
 
     let mut child = soloist::spawn(&config)?;
     let stdout = child.stdout.take().ok_or(Error::StdoutUnavailable)?;

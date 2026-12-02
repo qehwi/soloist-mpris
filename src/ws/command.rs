@@ -1,7 +1,7 @@
 //! Outbound WebSocket commands sent to the `soloist` control socket.
 
 use serde::Serialize;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
 /// Control commands the daemon can send to `soloist`.
 #[derive(Debug, Clone, Serialize)]
@@ -52,7 +52,7 @@ struct CommandMessage {
 }
 
 /// Sender handle used by MPRIS callbacks to issue commands.
-pub type CommandSender = UnboundedSender<Command>;
+pub type CommandSender = Sender<Command>;
 
 impl Command {
     /// Serialize this command into a JSON text frame body.
