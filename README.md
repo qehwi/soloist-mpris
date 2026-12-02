@@ -4,9 +4,10 @@ An [MPRIS] D-Bus server that exposes Spotify's headless client (`soloist`) to
 the desktop, so desktop media controllers (e.g. `playerctl`, shell widgets) can
 see and control playback.
 
-> **Status:** work in progress. `playback_state` syncing, basic controls, and
-> track metadata (title, artists, album, cover art, length) work; the remaining
-> WebSocket message types (`position_sync`, `track_changed`, etc.) are still TODO.
+> **Status:** functional. Playback sync, live position tracking, full metadata
+> (title, artists, album, cover art, length, volume, shuffle, repeat), and the
+> control surface (play/pause, next/previous, seek, volume, shuffle, repeat)
+> all run over soloist's WebSocket API.
 
 [MPRIS]: https://specifications.freedesktop.org/mpris-spec/latest/
 [Zoundhub]: https://zoundhub.com/
@@ -81,7 +82,7 @@ soloist (child process)
 - `src/lib.rs` — crate root exposing the modules.
 - `src/config.rs` — environment configuration.
 - `src/aifilter.rs` — Zoundhub dataset download/cache and AI skip policy.
-- `src/state.rs` — shared playback state model.
+- `src/state.rs` — shared playback state and position interpolation.
 - `src/soloist.rs` — `soloist` child-process and WebSocket lifecycle.
 - `src/mpris.rs` — MPRIS server setup and control callbacks.
 - `src/app.rs` — wiring/entry orchestration.
