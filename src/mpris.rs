@@ -89,9 +89,17 @@ fn register_controls(player: &Player, commands: CommandSender) {
 
     player.connect_seek({
         let commands = commands.clone();
-        move |_player, position| {
-            debug!("Seek called: {}ms", position.as_millis());
-            let position_ms = u64::try_from(position.as_millis()).unwrap_or(0);
+        move |player, offset| {
+            let target_ms = player
+                .position()
+                .as_millis()
+                .saturating_add(offset.as_millis());
+            let position_ms = u64::try_from(target_ms).unwrap_or(0);
+            debug!(
+                "Seek called: +{}ms -> {}ms",
+                offset.as_millis(),
+                position_ms
+            );
             send_command(&commands, Command::Seek { position_ms });
         }
     });

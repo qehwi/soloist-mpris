@@ -226,6 +226,12 @@ pub struct ItemPlayback {
 pub struct PlaybackStatePosition {
     /// Playback position in milliseconds.
     pub position_ms: i64,
+    /// Server wall-clock time (Unix epoch milliseconds) of the anchor.
+    #[serde(default)]
+    pub timestamp_ms: i64,
+    /// Position speed multiplier (`0.0` = not advancing).
+    #[serde(default)]
+    pub speed: f64,
 }
 
 /// Playback options reported by soloist.
@@ -350,6 +356,7 @@ mod tests {
             return;
         };
         assert_eq!(position.position_ms, 45000);
+        assert_eq!(position.timestamp_ms, 1_747_654_321_000);
     }
 
     #[test]

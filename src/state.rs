@@ -1,10 +1,11 @@
 //! Shared playback state — the single source of truth between the WebSocket
 //! session and the MPRIS layer.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ws::message::{
-    CoverImage, PlaybackOptions, PlaybackStateItem, PlaybackStateStatus, RepeatMode, WsMessage,
+    CoverImage, PlaybackOptions, PlaybackStateItem, PlaybackStatePosition, PlaybackStateStatus,
+    RepeatMode, WsMessage,
 };
 
 /// Playback status, mirroring MPRIS `PlaybackStatus`.
@@ -74,6 +75,17 @@ impl From<Track> for mpris_server::Metadata {
     }
 }
 
+/// Position anchor reported by soloist, used to interpolate position locally.
+#[derive(Debug, Clone, Default)]
+pub struct PositionAnchor {
+    /// Position in milliseconds at [`Self::timestamp_ms`].
+    pub position_ms: i64,
+    /// Server wall-clock time (Unix epoch milliseconds) of the anchor.
+    pub timestamp_ms: i64,
+    /// Playback speed multiplier (`0.0` = not advancing).
+    pub speed: f64,
+}
+
 /// The full, mutable player state.
 #[derive(Debug, Clone, Default)]
 pub struct PlayerState {
@@ -81,8 +93,8 @@ pub struct PlayerState {
     pub status: PlaybackStatus,
     /// Currently selected track.
     pub track: Track,
-    /// Playback position.
-    pub position: Duration,
+    /// Position anchor used for local interpolation.
+    pub position_anchor: PositionAnchor,
     /// Playback volume in the range `0.0..=1.0`.
     pub volume: f64,
     /// Whether shuffle is enabled.
@@ -105,7 +117,7 @@ impl PlayerState {
             } => {
                 self.apply_status(status);
                 self.track = track_from_item(&item);
-                self.position = millis(position.position_ms);
+                self.position_anchor = anchor_from(&position);
                 if let Some(volume) = volume {
                     self.volume = volume_fraction(volume);
                 }
@@ -114,7 +126,7 @@ impl PlayerState {
                 }
             }
             WsMessage::PositionSync { position } => {
-                self.position = millis(position.position_ms);
+                self.position_anchor = anchor_from(&position);
             }
             WsMessage::PlaybackChanged { status } => {
                 self.apply_status(status);
@@ -152,6 +164,12 @@ impl PlayerState {
     const fn apply_options(&mut self, options: &PlaybackOptions) {
         self.shuffle = options.shuffle;
         self.repeat = repeat_from(options.repeat);
+    }
+
+    /// Current interpolated position in milliseconds.
+    #[must_use]
+    pub fn position_ms(&self) -> i64 {
+        interpolate_position(&self.position_anchor, system_now_ms())
     }
 }
 
@@ -215,6 +233,40 @@ const fn repeat_from(mode: RepeatMode) -> Repeat {
         RepeatMode::Context => Repeat::Playlist,
         RepeatMode::Track => Repeat::Track,
     }
+}
+
+/// Build a position anchor from a soloist position event.
+const fn anchor_from(position: &PlaybackStatePosition) -> PositionAnchor {
+    PositionAnchor {
+        position_ms: position.position_ms,
+        timestamp_ms: position.timestamp_ms,
+        speed: position.speed,
+    }
+}
+
+/// Interpolate a position from an anchor at a given wall-clock time.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn interpolate_position(anchor: &PositionAnchor, now_ms: i64) -> i64 {
+    if anchor.speed <= 0.0 {
+        return anchor.position_ms.max(0);
+    }
+    let elapsed = now_ms.saturating_sub(anchor.timestamp_ms).max(0);
+    let delta = (elapsed as f64 * anchor.speed) as i64;
+    anchor.position_ms.saturating_add(delta).max(0)
+}
+
+/// Current wall-clock time in Unix epoch milliseconds.
+fn system_now_ms() -> i64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -296,5 +348,36 @@ mod tests {
         });
         assert!(state.shuffle);
         assert_eq!(state.repeat, Repeat::Track);
+    }
+
+    #[test]
+    fn interpolates_position_from_anchor() {
+        let anchor = PositionAnchor {
+            position_ms: 10_000,
+            timestamp_ms: 0,
+            speed: 1.0,
+        };
+        assert_eq!(interpolate_position(&anchor, 5_000), 15_000);
+        assert_eq!(interpolate_position(&anchor, 0), 10_000);
+    }
+
+    #[test]
+    fn interpolate_position_stays_when_paused() {
+        let anchor = PositionAnchor {
+            position_ms: 10_000,
+            timestamp_ms: 0,
+            speed: 0.0,
+        };
+        assert_eq!(interpolate_position(&anchor, 5_000), 10_000);
+    }
+
+    #[test]
+    fn interpolate_position_clamps_before_anchor() {
+        let anchor = PositionAnchor {
+            position_ms: 5_000,
+            timestamp_ms: 10_000,
+            speed: 1.0,
+        };
+        assert_eq!(interpolate_position(&anchor, 2_000), 5_000);
     }
 }

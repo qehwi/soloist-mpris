@@ -12,7 +12,7 @@ use crate::{
     config::Config,
     error::Error,
     mpris, soloist,
-    state::PlayerState,
+    state::{PlaybackStatus, PlayerState},
     ws::command::Command,
 };
 
@@ -110,34 +110,45 @@ async fn build_ai_filter(config: &Config) -> Option<AiFilter> {
 /// Apply `watch`-channel updates to the MPRIS player.
 #[allow(clippy::future_not_send)] // intentionally `!Send`: runs on the `LocalSet`
 async fn update_player_loop(player: &Player, mut rx: watch::Receiver<PlayerState>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
-        let val = rx.borrow_and_update();
-        debug!("applying new state to mpris player {val:#?}");
+        tokio::select! {
+            _ = tick.tick() => {
+                let state = rx.borrow();
+                if state.status == PlaybackStatus::Playing {
+                    player.set_position(Time::from_millis(state.position_ms()));
+                }
+            }
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    debug!("watch_rx dropped");
+                    break;
+                }
 
-        if let Err(err) = player.set_playback_status(val.status.into()).await {
-            debug!("set_playback_status failed: {err}");
-        }
-        if let Err(err) = player.set_metadata(Metadata::from(val.track.clone())).await {
-            debug!("set_metadata failed: {err}");
-        }
-        player.set_position(Time::from_millis(
-            val.position.as_millis().try_into().unwrap_or(0),
-        ));
-        if let Err(err) = player.set_shuffle(val.shuffle).await {
-            debug!("set_shuffle failed: {err}");
-        }
-        if let Err(err) = player.set_volume(val.volume).await {
-            debug!("set_volume failed: {err}");
-        }
-        if let Err(err) = player.set_loop_status(val.repeat.into()).await {
-            debug!("set_loop_status failed: {err}");
-        }
+                let val = rx.borrow_and_update();
+                debug!("applying new state to mpris player {val:#?}");
 
-        drop(val);
+                if let Err(err) = player.set_playback_status(val.status.into()).await {
+                    debug!("set_playback_status failed: {err}");
+                }
+                if let Err(err) = player.set_metadata(Metadata::from(val.track.clone())).await {
+                    debug!("set_metadata failed: {err}");
+                }
+                player.set_position(Time::from_millis(val.position_ms()));
+                if let Err(err) = player.set_shuffle(val.shuffle).await {
+                    debug!("set_shuffle failed: {err}");
+                }
+                if let Err(err) = player.set_volume(val.volume).await {
+                    debug!("set_volume failed: {err}");
+                }
+                if let Err(err) = player.set_loop_status(val.repeat.into()).await {
+                    debug!("set_loop_status failed: {err}");
+                }
 
-        if rx.changed().await.is_err() {
-            debug!("watch_rx dropped");
-            break;
+                drop(val);
+            }
         }
     }
 }
