@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use crate::ws::message::{CoverImage, PlaybackStateStatus, WsMessage};
+use crate::ws::message::{
+    CoverImage, PlaybackOptions, PlaybackStateItem, PlaybackStateStatus, RepeatMode, WsMessage,
+};
 
 /// Playback status, mirroring MPRIS `PlaybackStatus`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -97,39 +99,59 @@ impl PlayerState {
                 status,
                 item,
                 position,
+                volume,
+                options,
+                ..
             } => {
-                self.status = match status {
-                    PlaybackStateStatus::Playing => PlaybackStatus::Playing,
-                    PlaybackStateStatus::Paused => PlaybackStatus::Paused,
-                    PlaybackStateStatus::Buffering => self.status,
-                    PlaybackStateStatus::Idle => PlaybackStatus::Stopped,
-                };
-                self.track = Track {
-                    title: item.decorations.identity.name,
-                    artists: item
-                        .decorations
-                        .creators
-                        .iter()
-                        .map(|c| c.entity.decorations.identity.name.clone())
-                        .collect(),
-                    album: item
-                        .decorations
-                        .parent
-                        .as_ref()
-                        .map(|parent| parent.entity.decorations.identity.name.clone())
-                        .unwrap_or_default(),
-                    art_url: item
-                        .decorations
-                        .visual_identity
-                        .as_ref()
-                        .and_then(|visual| best_art_url(&visual.cover)),
-                    uri: item.uri,
-                    duration: Some(millis(item.decorations.playback.duration_ms)),
-                };
+                self.apply_status(status);
+                self.track = track_from_item(&item);
+                self.position = millis(position.position_ms);
+                if let Some(volume) = volume {
+                    self.volume = volume_fraction(volume);
+                }
+                if let Some(options) = options {
+                    self.apply_options(&options);
+                }
+            }
+            WsMessage::PositionSync { position } => {
                 self.position = millis(position.position_ms);
             }
-            WsMessage::Ignore | WsMessage::CommandResult { .. } | WsMessage::Error { .. } => (),
+            WsMessage::PlaybackChanged { status } => {
+                self.apply_status(status);
+            }
+            WsMessage::VolumeChanged { volume } => {
+                self.volume = volume_fraction(volume);
+            }
+            WsMessage::OptionsChanged { options } => {
+                self.apply_options(&options);
+            }
+            WsMessage::TrackChanged { item } => {
+                self.track = track_from_item(&item);
+            }
+            WsMessage::Ignore
+            | WsMessage::CommandResult { .. }
+            | WsMessage::Error { .. }
+            | WsMessage::AuthState { .. }
+            | WsMessage::DeviceChanged { .. }
+            | WsMessage::ContextChanged { .. }
+            | WsMessage::QueueChanged { .. } => (),
         }
+    }
+
+    /// Apply a playback status, preserving the previous status while buffering.
+    const fn apply_status(&mut self, status: PlaybackStateStatus) {
+        self.status = match status {
+            PlaybackStateStatus::Playing => PlaybackStatus::Playing,
+            PlaybackStateStatus::Paused => PlaybackStatus::Paused,
+            PlaybackStateStatus::Buffering => self.status,
+            PlaybackStateStatus::Idle => PlaybackStatus::Stopped,
+        };
+    }
+
+    /// Apply playback options.
+    const fn apply_options(&mut self, options: &PlaybackOptions) {
+        self.shuffle = options.shuffle;
+        self.repeat = repeat_from(options.repeat);
     }
 }
 
@@ -153,6 +175,46 @@ fn best_art_url(cover: &[CoverImage]) -> Option<String> {
         })
         .or_else(|| cover.last())
         .map(|image| image.url.clone())
+}
+
+/// Build a [`Track`] from a playback item.
+fn track_from_item(item: &PlaybackStateItem) -> Track {
+    Track {
+        title: item.decorations.identity.name.clone(),
+        artists: item
+            .decorations
+            .creators
+            .iter()
+            .map(|creator| creator.entity.decorations.identity.name.clone())
+            .collect(),
+        album: item
+            .decorations
+            .parent
+            .as_ref()
+            .map(|parent| parent.entity.decorations.identity.name.clone())
+            .unwrap_or_default(),
+        art_url: item
+            .decorations
+            .visual_identity
+            .as_ref()
+            .and_then(|visual| best_art_url(&visual.cover)),
+        uri: item.uri.clone(),
+        duration: Some(millis(item.decorations.playback.duration_ms)),
+    }
+}
+
+/// Convert a soloist volume percentage into an MPRIS `0.0..=1.0` fraction.
+fn volume_fraction(percent: u8) -> f64 {
+    f64::from(percent).min(100.0) / 100.0
+}
+
+/// Map soloist's repeat mode onto our MPRIS-facing [`Repeat`].
+const fn repeat_from(mode: RepeatMode) -> Repeat {
+    match mode {
+        RepeatMode::Off => Repeat::None,
+        RepeatMode::Context => Repeat::Playlist,
+        RepeatMode::Track => Repeat::Track,
+    }
 }
 
 #[cfg(test)]
@@ -195,5 +257,44 @@ mod tests {
             best_art_url(&covers).as_deref(),
             Some("https://example.com/medium.jpg")
         );
+    }
+
+    fn assert_f64_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn volume_fraction_scales_and_clamps() {
+        assert_f64_close(volume_fraction(0), 0.0);
+        assert_f64_close(volume_fraction(50), 0.5);
+        assert_f64_close(volume_fraction(100), 1.0);
+        assert_f64_close(volume_fraction(200), 1.0);
+    }
+
+    #[test]
+    fn repeat_mode_maps_to_repeat() {
+        assert_eq!(repeat_from(RepeatMode::Off), Repeat::None);
+        assert_eq!(repeat_from(RepeatMode::Context), Repeat::Playlist);
+        assert_eq!(repeat_from(RepeatMode::Track), Repeat::Track);
+    }
+
+    #[test]
+    fn apply_volume_changed_sets_volume() {
+        let mut state = PlayerState::default();
+        state.apply(WsMessage::VolumeChanged { volume: 50 });
+        assert_f64_close(state.volume, 0.5);
+    }
+
+    #[test]
+    fn apply_options_changed_sets_shuffle_and_repeat() {
+        let mut state = PlayerState::default();
+        state.apply(WsMessage::OptionsChanged {
+            options: PlaybackOptions {
+                shuffle: true,
+                repeat: RepeatMode::Track,
+            },
+        });
+        assert!(state.shuffle);
+        assert_eq!(state.repeat, Repeat::Track);
     }
 }

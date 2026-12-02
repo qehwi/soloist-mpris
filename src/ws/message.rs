@@ -7,10 +7,6 @@
 use serde::Deserialize;
 
 /// A single message from the soloist WebSocket.
-///
-/// TODO: model the remaining message types (`auth_state`, `track_changed`,
-/// `playback_changed`, `volume_changed`, `position_sync`, `queue_changed`,
-/// `device_changed`) and replace [`WsMessage::Ignore`] with explicit variants.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsMessage {
@@ -22,6 +18,12 @@ pub enum WsMessage {
         item: PlaybackStateItem,
         /// Playback position snapshot.
         position: PlaybackStatePosition,
+        /// Volume percentage (0–100).
+        volume: Option<u8>,
+        /// Whether soloist is the active Spotify Connect device.
+        is_active: Option<bool>,
+        /// Playback options.
+        options: Option<PlaybackOptions>,
     },
 
     /// A control command was accepted.
@@ -36,6 +38,70 @@ pub enum WsMessage {
         message: String,
     },
 
+    /// The playback position anchor changed.
+    PositionSync {
+        /// New position anchor.
+        position: PlaybackStatePosition,
+    },
+
+    /// Playback status changed.
+    PlaybackChanged {
+        /// New playback status.
+        status: PlaybackStateStatus,
+    },
+
+    /// Volume changed.
+    VolumeChanged {
+        /// Volume percentage (0–100).
+        volume: u8,
+    },
+
+    /// Playback options changed.
+    OptionsChanged {
+        /// New playback options.
+        options: PlaybackOptions,
+    },
+
+    /// The current track changed.
+    TrackChanged {
+        /// The newly selected item.
+        item: PlaybackStateItem,
+    },
+
+    /// Authentication state changed.
+    AuthState {
+        /// Whether soloist has a Spotify Connect session.
+        logged_in: bool,
+        /// Whether soloist is the active device.
+        is_active: bool,
+        /// Device name.
+        device_name: String,
+    },
+
+    /// Active device changed.
+    DeviceChanged {
+        /// Whether soloist is the active device.
+        is_active: bool,
+        /// Device name.
+        device_name: String,
+    },
+
+    /// The playback context changed.
+    ContextChanged {
+        /// The new context entity.
+        context: Entity,
+    },
+
+    /// The play queue changed.
+    QueueChanged {
+        /// Previously played entries.
+        #[serde(default)]
+        previous: Vec<QueueEntry>,
+        /// Upcoming entries.
+        #[serde(default)]
+        upcoming: Vec<QueueEntry>,
+    },
+
     /// Any message type not explicitly modeled above.
     #[serde(other)]
     Ignore,
@@ -45,7 +111,7 @@ pub enum WsMessage {
 ///
 /// TODO: decide how unknown statuses should be handled (e.g. an
 /// `#[serde(other)]` fallback variant) once state mapping is implemented.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Copy, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaybackStateStatus {
     /// Playback is active.
@@ -162,6 +228,54 @@ pub struct PlaybackStatePosition {
     pub position_ms: i64,
 }
 
+/// Playback options reported by soloist.
+#[derive(Debug, Deserialize)]
+pub struct PlaybackOptions {
+    /// Whether shuffle is enabled.
+    #[serde(default)]
+    pub shuffle: bool,
+    /// Repeat mode.
+    #[serde(default)]
+    pub repeat: RepeatMode,
+}
+
+/// Repeat mode, mirroring soloist's `options.repeat`.
+#[derive(Debug, Default, Copy, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    /// Repeat is off.
+    #[default]
+    Off,
+    /// Repeat the current context/playlist.
+    Context,
+    /// Repeat the current track.
+    Track,
+}
+
+/// A generic entity envelope (contexts, queue items, etc.).
+#[derive(Debug, Deserialize)]
+pub struct Entity {
+    /// Spotify URI (empty when unavailable).
+    #[serde(default)]
+    pub uri: String,
+    /// Entity type (empty when unavailable).
+    #[serde(default)]
+    pub entity_type: String,
+}
+
+/// A single queue entry.
+#[derive(Debug, Deserialize)]
+pub struct QueueEntry {
+    /// Stable queue entry identifier (or item URI).
+    #[serde(default)]
+    pub uid: String,
+    /// Queue source (`context`, `queue`, or `autoplay`).
+    #[serde(default)]
+    pub source: String,
+    /// The queue item entity.
+    pub item: Entity,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +337,119 @@ mod tests {
         assert!(
             matches!(msg, WsMessage::Error { message } if message == "command requires authentication")
         );
+    }
+
+    #[test]
+    fn deserializes_position_sync() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"position_sync","position":{"position_ms":45000,"timestamp_ms":1747654321000,"speed":1.0}}"#,
+        )
+        .unwrap();
+
+        let WsMessage::PositionSync { position } = msg else {
+            return;
+        };
+        assert_eq!(position.position_ms, 45000);
+    }
+
+    #[test]
+    fn deserializes_playback_changed() {
+        let msg: WsMessage =
+            serde_json::from_str(r#"{"type":"playback_changed","status":"paused"}"#).unwrap();
+
+        let WsMessage::PlaybackChanged { status } = msg else {
+            return;
+        };
+        assert!(matches!(status, PlaybackStateStatus::Paused));
+    }
+
+    #[test]
+    fn deserializes_volume_changed() {
+        let msg: WsMessage =
+            serde_json::from_str(r#"{"type":"volume_changed","volume":42}"#).unwrap();
+
+        let WsMessage::VolumeChanged { volume } = msg else {
+            return;
+        };
+        assert_eq!(volume, 42);
+    }
+
+    #[test]
+    fn deserializes_options_changed() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"options_changed","options":{"shuffle":true,"repeat":"track","playback_speed":1.0,"modes":{}}}"#,
+        )
+        .unwrap();
+
+        let WsMessage::OptionsChanged { options } = msg else {
+            return;
+        };
+        assert!(options.shuffle);
+        assert!(matches!(options.repeat, RepeatMode::Track));
+    }
+
+    #[test]
+    fn deserializes_track_changed() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"track_changed","item":{"uri":"spotify:track:xyz","decorations":{"identity":{"name":"Song"},"creators":[{"entity":{"decorations":{"identity":{"name":"Artist"}}}}],"playback":{"duration_ms":1000}}}}"#,
+        )
+        .unwrap();
+
+        let WsMessage::TrackChanged { item } = msg else {
+            return;
+        };
+        assert_eq!(item.uri, "spotify:track:xyz");
+    }
+
+    #[test]
+    fn deserializes_auth_state() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"auth_state","logged_in":true,"is_active":true,"device_name":"Kitchen speaker"}"#,
+        )
+        .unwrap();
+
+        let WsMessage::AuthState { logged_in, .. } = msg else {
+            return;
+        };
+        assert!(logged_in);
+    }
+
+    #[test]
+    fn deserializes_device_changed() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"device_changed","is_active":false,"device_name":"Kitchen speaker"}"#,
+        )
+        .unwrap();
+
+        let WsMessage::DeviceChanged { is_active, .. } = msg else {
+            return;
+        };
+        assert!(!is_active);
+    }
+
+    #[test]
+    fn deserializes_context_changed() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"context_changed","context":{"uri":"spotify:playlist:xyz","entity_type":"playlist"}}"#,
+        )
+        .unwrap();
+
+        let WsMessage::ContextChanged { context } = msg else {
+            return;
+        };
+        assert_eq!(context.uri, "spotify:playlist:xyz");
+    }
+
+    #[test]
+    fn deserializes_queue_changed() {
+        let msg: WsMessage = serde_json::from_str(
+            r#"{"type":"queue_changed","previous":[],"upcoming":[{"uid":"spotify:track:upcoming","source":"queue","item":{"uri":"spotify:track:upcoming","entity_type":"track"}}]}"#,
+        )
+        .unwrap();
+
+        let WsMessage::QueueChanged { upcoming, .. } = msg else {
+            return;
+        };
+        assert_eq!(upcoming.len(), 1);
     }
 }
